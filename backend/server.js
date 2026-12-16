@@ -1,16 +1,34 @@
-// Minimal service foundation; identity verification is deliberately not implemented.
-const http = require('node:http');
-const port = Number(process.env.PORT || 3000);
-const server = http.createServer((req,res)=>{
-  res.setHeader('Content-Type','application/json');
-  res.setHeader('Cache-Control','no-store');
-  res.setHeader('X-Content-Type-Options','nosniff');
-  if(req.method==='GET' && req.url==='/health'){
-    res.end(JSON.stringify({status:'ok',service:'DIAM',identityVerification:false}));
-  } else {
-    res.statusCode=404;
-    res.end(JSON.stringify({error:'Not found'}));
+const http = require('node:http')
+const proof = require('./proof')()
+const server = http.createServer({requestTimeout:10000}, async (req,res)=>{
+  res.setHeader('Content-Type','application/json')
+  res.setHeader('Cache-Control','no-store')
+  res.setHeader('X-Content-Type-Options','nosniff')
+  function send(status,data) {
+    res.writeHead(status)
+    res.end(JSON.stringify(data))
   }
-});
-if(require.main===module) server.listen(port,process.env.HOST || '127.0.0.1');
-module.exports=server;
+  if (req.method==='GET' && req.url==='/health') {
+    return send(200,{status:'ok',service:'DIAM',identityVerification:false})
+  }
+  if (req.method!=='POST' || !['/challenge','/verify'].includes(req.url)) {
+    return send(404,{error:'Not found'})
+  }
+  if (req.headers['content-type']?.split(';')[0].trim()!=='application/json') {
+    return send(415,{error:'Expected JSON'})
+  }
+  try {
+    const chunks = []
+    let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > 2048) return send(413,{error:'Body too large'})
+      chunks.push(chunk)
+    }
+    send(...proof(req.url,JSON.parse(Buffer.concat(chunks).toString())))
+  } catch {
+    send(400,{error:'Invalid request'})
+  }
+})
+if (require.main===module) server.listen(Number(process.env.PORT || 3000), process.env.HOST || '127.0.0.1')
+module.exports=server
